@@ -4,6 +4,7 @@ import time
 from natsort import natsorted
 
 import multiprocessing
+from scipy.sparse import csr_matrix
 from sklearn.cluster import KMeans
 
 from typing import List, Tuple
@@ -102,6 +103,22 @@ def estimate_probs(arr: List[float], pvec: List[float], alpha: float, alpha_nois
     return probs
 
 
+def estimate_probs_rows(data, indices, indptr, pvec, alpha, alpha_noise, tol):
+    """estimate_probs for a block of CSR rows; returns the nonzero entries of each posterior."""
+    arr = np.zeros(pvec.size, dtype=data.dtype)  # one dense row at a time, as .toarray() gave
+    nz_cols, nz_probs, nnz = [], [], np.zeros(indptr.size - 1, dtype=np.int64)
+    for i in range(indptr.size - 1):
+        cols = indices[indptr[i] : indptr[i + 1]]
+        arr[cols] = data[indptr[i] : indptr[i + 1]]
+        probs = estimate_probs(arr, pvec, alpha, alpha_noise, tol)
+        arr[cols] = 0
+        nz = np.flatnonzero(probs)
+        nz_cols.append(nz)
+        nz_probs.append(probs[nz])
+        nnz[i] = nz.size
+    return np.concatenate(nz_cols + [np.empty(0, dtype=np.int64)]), np.concatenate(nz_probs + [np.empty(0)]), nnz
+
+
 def get_droplet_info(probs: List[float], sample_names: List[str]) -> Tuple[str, str]:
     ids = np.nonzero(probs >= 0.1)[0]
     ids = ids[np.argsort(probs[ids])[::-1]]
@@ -115,18 +132,23 @@ def calc_demux(rna_data: UnimodalData, hashing_data: UnimodalData, nsample: int,
     demux_type = np.full(rna_data.shape[0], "unknown", dtype="object")
     assignments = np.full(rna_data.shape[0], "", dtype="object")
 
+    # Dense or CSR posteriors. Entries that are 0 stay 0 (or NaN) after normalisation and are never
+    # selected, so working on the stored entries gives the same calls and the same tie order.
+    P = csr_matrix(rna_data.obsm[probs])
+    P.sum_duplicates()
+    noise = P[:, [nsample]].toarray().ravel()
     signals = hashing_data.obs["counts"].reindex(rna_data.obs_names, fill_value=0.0).values * (
-        1.0 - rna_data.obsm[probs][:, nsample]
+        1.0 - noise
     )
     idx = signals >= min_signal
 
-    tmp = rna_data.obsm[probs][idx,]
-    norm_probs = tmp[:, 0:nsample] / (1.0 - tmp[:, nsample])[:, None]
-
     values1 = []
     values2 = []
-    for i in range(norm_probs.shape[0]):
-        droplet_type, droplet_id = get_droplet_info(norm_probs[i,], hashing_data.var_names)
+    for i in np.flatnonzero(idx):
+        cols = P.indices[P.indptr[i] : P.indptr[i + 1]]
+        keep = cols < nsample
+        norm_probs = P.data[P.indptr[i] : P.indptr[i + 1]][keep] / (1.0 - noise[i])
+        droplet_type, droplet_id = get_droplet_info(norm_probs, hashing_data.var_names[cols[keep]])
         values1.append(droplet_type)
         values2.append(droplet_id)
 
@@ -169,6 +191,7 @@ def demultiplex(
     alpha_noise: float = 1.0,
     tol: float = 1e-6,
     n_threads: int = 1,
+    dense_probs_max_features: int = 1024,
 ):
     """Demultiplexing cell/nucleus-hashing data, using the estimated antibody background probability calculated in ``demuxEM.estimate_background_probs``.
 
@@ -194,6 +217,9 @@ def demultiplex(
 
     n_threads: ``int``, optional, default: ``1``
         Number of threads to use. Must be a positive integer.
+
+    dense_probs_max_features: ``int``, optional, default: ``1024``
+        ``data.obsm["raw_probs"]`` is a dense array with at most this many hashtags/guides and a ``scipy.sparse.csr_matrix`` (same values) above.
 
     Returns
     -------
@@ -235,17 +261,30 @@ def demultiplex(
                     nzero, nzero * 100.0 / rna_data.shape[0]
                 )
             )
-        hto_small = hashing_data[rna_data.obs_names[idx_df],].X.toarray()
-
-        rna_data.obsm["raw_probs"] = np.zeros((rna_data.shape[0], nsample + 1))
-        rna_data.obsm["raw_probs"][:, nsample] = 1.0
-
+        # Tag counts and posteriors stay sparse: a posterior is 0 for every hashtag/guide without
+        # counts, and dense barcodes x features arrays do not fit for large guide libraries.
+        hto = hashing_data[rna_data.obs_names[idx_df],].X.tocsr()
+        hto.sum_duplicates()
+        bounds = np.linspace(0, ncalc, min(ncalc, 4 * n_threads) + 1).astype(np.int64)
         iter_array = [
-            (hto_small[i,], hashing_data.uns["background_probs"], alpha, alpha_noise, tol)
-            for i in range(ncalc)
+            (hto.data[hto.indptr[a] : hto.indptr[b]], hto.indices[hto.indptr[a] : hto.indptr[b]],
+             hto.indptr[a : b + 1] - hto.indptr[a], hashing_data.uns["background_probs"], alpha, alpha_noise, tol)
+            for a, b in zip(bounds[:-1], bounds[1:])
         ]
         with multiprocessing.Pool(n_threads) as pool:
-            rna_data.obsm["raw_probs"][idx_df, :] = pool.starmap(estimate_probs, iter_array)
+            results = pool.starmap(estimate_probs_rows, iter_array)
+
+        # Barcodes without ADTs keep a background probability of 1.
+        nnz = np.ones(rna_data.shape[0], dtype=np.int64)
+        nnz[idx_df] = np.concatenate([r[2] for r in results] + [np.empty(0, dtype=np.int64)])
+        indptr = np.concatenate([[0], np.cumsum(nnz)])
+        indices = np.full(indptr[-1], nsample, dtype=np.int64)
+        values = np.ones(indptr[-1])
+        tagged = np.repeat(idx_df, nnz)
+        indices[tagged] = np.concatenate([r[0] for r in results] + [np.empty(0, dtype=np.int64)])
+        values[tagged] = np.concatenate([r[1] for r in results] + [np.empty(0)])
+        raw_probs = csr_matrix((values, indices, indptr), shape=(rna_data.shape[0], nsample + 1))
+        rna_data.obsm["raw_probs"] = raw_probs.toarray() if nsample <= dense_probs_max_features else raw_probs
 
         calc_demux(rna_data, hashing_data, nsample, min_signal)
 
