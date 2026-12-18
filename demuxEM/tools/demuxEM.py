@@ -192,6 +192,7 @@ def demultiplex(
     tol: float = 1e-6,
     n_threads: int = 1,
     dense_probs_max_features: int = 1024,
+    unknown_if_only_dropped_features: bool = False,
 ):
     """Demultiplexing cell/nucleus-hashing data, using the estimated antibody background probability calculated in ``demuxEM.estimate_background_probs``.
 
@@ -220,6 +221,9 @@ def demultiplex(
 
     dense_probs_max_features: ``int``, optional, default: ``1024``
         ``data.obsm["raw_probs"]`` is a dense array with at most this many hashtags/guides and a ``scipy.sparse.csr_matrix`` (same values) above.
+
+    unknown_if_only_dropped_features: ``bool``, optional, default: ``False``
+        Barcodes whose counts are all in features removed by ``estimate_background_probs`` get an all-zero posterior and are labelled ``doublet`` with an empty assignment. If True, they are treated like barcodes without tags (``unknown``).
 
     Returns
     -------
@@ -265,6 +269,15 @@ def demultiplex(
         # counts, and dense barcodes x features arrays do not fit for large guide libraries.
         hto = hashing_data[rna_data.obs_names[idx_df],].X.tocsr()
         hto.sum_duplicates()
+        no_counts = np.asarray(hto.sum(axis=1)).ravel() == 0  # counts only in removed features
+        if no_counts.any():
+            logger.warning(
+                f"{no_counts.sum()} cells have counts only in removed hashtags/guides; " + ("they are labelled unknown."
+                if unknown_if_only_dropped_features else "they are labelled doublet with an empty assignment if their counts reach min_signal.")
+            )
+            if unknown_if_only_dropped_features:
+                idx_df[np.flatnonzero(idx_df)[no_counts]] = False
+                hto, ncalc = hto[~no_counts], ncalc - no_counts.sum()
         bounds = np.linspace(0, ncalc, min(ncalc, 4 * n_threads) + 1).astype(np.int64)
         iter_array = [
             (hto.data[hto.indptr[a] : hto.indptr[b]], hto.indices[hto.indptr[a] : hto.indptr[b]],

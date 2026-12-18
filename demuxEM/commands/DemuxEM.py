@@ -25,6 +25,7 @@ Options:
   --min-num-umis <number>                    We only demultiplex cells/nuclei with at least <number> of UMIs. [default: 100]
   --min-signal-hashtag <count>               Any cell/nucleus with less than <count> hashtags from the signal will be marked as unknown. [default: 10.0]
   --random-state <seed>                      The random seed used in the KMeans algorithm to separate empty ADT droplets from others. [default: 0]
+  --unknown-if-only-dropped-features         Label cells whose hashtag counts are all in hashtags removed for having no background counts as unknown, instead of doublet with an empty assignment.
 
   --generate-diagnostic-plots                Generate a series of diagnostic plots, including the background/signal between HTO counts, estimated background probabilities, HTO distributions of cells and non-cells etc.
   --generate-gender-plot <genes>             Generate violin plots using gender-specific genes (e.g. Xist). <gene> is a comma-separated list of gene names.
@@ -55,6 +56,7 @@ Examples:
             "min_num_umis": int(self.args["--min-num-umis"]),
             "min_signal": float(self.args["--min-signal-hashtag"]),
             "random_state": int(self.args["--random-state"]),
+            "unknown_if_only_dropped_features": self.args["--unknown-if-only-dropped-features"],
             "gen_plots": self.args["--generate-diagnostic-plots"],
             "gen_gender_plot": self.split_string(self.args["--generate-gender-plot"]),
         }
