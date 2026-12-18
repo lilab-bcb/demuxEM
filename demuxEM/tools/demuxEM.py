@@ -78,6 +78,9 @@ def estimate_probs(arr: List[float], pvec: List[float], alpha: float, alpha_nois
     probs[:-1] = np.maximum(probs_mle - probs[noise] * pvec, 0.01)
     probs = probs / probs.sum()
 
+    # Only features with counts contribute to the E step; visit just those (same order).
+    nonzero = np.flatnonzero(arr > 0).tolist()
+
     # EM algorithm
     i = 0
     eps = 1.0
@@ -87,11 +90,10 @@ def estimate_probs(arr: List[float], pvec: List[float], alpha: float, alpha_nois
         # E step
         z[:-1] = alpha - 1.0
         z[noise] = alpha_noise - 1.0
-        for j in range(pvec.size):
-            if arr[j] > 0:
-                p = probs[j] / (probs[noise] * pvec[j] + probs[j])
-                z[j] += arr[j] * p
-                z[noise] += arr[j] * (1.0 - p)
+        for j in nonzero:
+            p = probs[j] / (probs[noise] * pvec[j] + probs[j])
+            z[j] += arr[j] * p
+            z[noise] += arr[j] * (1.0 - p)
         # M step
         idx = z > 0.0
         probs[idx] = z[idx] / z[idx].sum()
