@@ -47,6 +47,9 @@ to see the usage information::
 	-\\-random-state <seed>
 		The random seed used in the KMeans algorithm to separate empty ADT droplets from others. [default: 0]
 
+	-\\-unknown-if-only-dropped-features
+		Label cells whose hashtag counts are all in hashtags removed for having no background counts as unknown, instead of doublet with an empty assignment.
+
 	-\\-generate-diagnostic-plots
 		Generate a series of diagnostic plots, including the background/signal between HTO counts, estimated background probabilities, HTO distributions of cells and non-cells etc.
 

@@ -42,6 +42,7 @@ def run_pipeline(input_rna_file, input_hto_file, output_name, **kwargs):
         min_signal=kwargs["min_signal"],
         alpha=kwargs["alpha"],
         n_threads=kwargs["n_jobs"],
+        unknown_if_only_dropped_features=kwargs.get("unknown_if_only_dropped_features", False),
     )
 
     # annotate raw matrix with demuxEM results
